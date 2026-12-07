@@ -51,7 +51,7 @@ struct HUDPopoverView: View {
                     .font(.system(size: 17, weight: .bold))
                 Text(headerSubtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(store.snapshot.attentionCount > 0 ? Color.red : Color.secondary)
+                    .foregroundStyle(headerSubtitleColor)
             }
 
             Spacer()
@@ -87,6 +87,9 @@ struct HUDPopoverView: View {
         if !store.snapshot.orcaReachable {
             return "未连接到 Orca Runtime"
         }
+        if store.snapshot.isDegraded {
+            return "部分数据异常（已保留上次缓存）"
+        }
         let att = store.snapshot.attentionCount
         let work = store.snapshot.working.count
         if att > 0 {
@@ -96,6 +99,13 @@ struct HUDPopoverView: View {
         } else {
             return "全部空闲 · 运转正常"
         }
+    }
+
+    private var headerSubtitleColor: Color {
+        if !store.snapshot.orcaReachable || store.snapshot.isDegraded {
+            return .orange
+        }
+        return store.snapshot.attentionCount > 0 ? .red : .secondary
     }
 
     // MARK: - Multi-Host Strip
@@ -138,16 +148,23 @@ struct HUDPopoverView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if let err = store.snapshot.errorMessage {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(err)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(err)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary)
+                            if let lastOk = store.snapshot.lastHealthyAt {
+                                Text("上次完整同步：\(formattedTime(lastOk))")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .padding(12)
+                    .padding(11)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                 }
 
                 // 1. Needs Attention
@@ -229,6 +246,7 @@ struct HUDPopoverView: View {
                 }
 
                 if store.snapshot.orcaReachable
+                    && !store.snapshot.isDegraded
                     && store.snapshot.needsAttention.isEmpty
                     && store.snapshot.working.isEmpty
                     && store.snapshot.idle.isEmpty {
@@ -295,7 +313,7 @@ struct HUDPopoverView: View {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(store.snapshot.orcaReachable ? Color.green : Color.orange)
+                    .fill(store.snapshot.orcaReachable && !store.snapshot.isDegraded ? Color.green : Color.orange)
                     .frame(width: 6, height: 6)
                 Text(store.isRefreshing ? "更新中..." : "更新于 \(formattedTime(store.snapshot.updatedAt))")
                     .font(.system(size: 11))

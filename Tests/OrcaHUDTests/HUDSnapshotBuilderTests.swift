@@ -2,23 +2,48 @@ import Foundation
 import XCTest
 @testable import OrcaHUDCore
 
+private final class MockOrcaRunner: OrcaCommandRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedCalls: [[String]] = []
+    private let handler: ([String]) -> CLIExecutionResult
+
+    init(handler: @escaping ([String]) -> CLIExecutionResult) {
+        self.handler = handler
+    }
+
+    var calls: [[String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedCalls
+    }
+
+    private func record(_ arguments: [String]) {
+        lock.lock()
+        recordedCalls.append(arguments)
+        lock.unlock()
+    }
+
+    func run(arguments: [String], timeout: TimeInterval) async -> CLIExecutionResult {
+        record(arguments)
+        return handler(arguments)
+    }
+}
+
 final class HUDSnapshotBuilderTests: XCTestCase {
     func testGatesAndUnhandledInboxArePrioritizedInNeedsAttention() {
         let gate = OrcaGateInfo(
             id: "gate_1",
+            taskId: "task_1",
             title: "PR #73 上线拍板",
             status: "open",
             question: "选择 A 放行 / B 修 P1 / C 暂留",
             summary: nil,
-            runId: "run_1"
+            runId: nil
         )
         let resolvedGate = OrcaGateInfo(
             id: "gate_2",
             title: "已关闭关卡",
-            status: "resolved",
-            question: nil,
-            summary: nil,
-            runId: "run_1"
+            status: "resolved"
         )
         let inboxMsg = OrcaInboxMessage(
             id: "msg_1",
@@ -37,8 +62,25 @@ final class HUDSnapshotBuilderTests: XCTestCase {
             to: "run:run_1",
             subject: "已处理消息",
             handled: true,
-            body: "ok",
-            payload: nil
+            body: "ok"
+        )
+        let missingHandledMsg = OrcaInboxMessage(
+            id: "msg_3",
+            type: "worker_done",
+            from: "term_3",
+            to: "run:run_1",
+            subject: "缺少 handled 字段",
+            handled: nil,
+            body: "should ignore"
+        )
+        let workerTargetedMsg = OrcaInboxMessage(
+            id: "msg_4",
+            type: "status",
+            from: "coord",
+            to: "term_worker_99",
+            subject: "发给 Worker 的消息",
+            handled: false,
+            body: "should ignore"
         )
         let task = OrcaTaskInfo(id: "task_1", status: "completed", title: "Stage 3: Codex 审查")
 
@@ -47,8 +89,8 @@ final class HUDSnapshotBuilderTests: XCTestCase {
             hosts: [HUDHostStatus(id: "local", name: "Mac", isLocal: true, isReachable: true, activeCount: 0)],
             bots: [],
             agentsByHost: [],
-            gates: [gate, resolvedGate],
-            inbox: [inboxMsg, handledMsg],
+            gates: [("run_1", gate), ("run_1", resolvedGate)],
+            inbox: [inboxMsg, handledMsg, missingHandledMsg, workerTargetedMsg],
             workers: [],
             tasksById: ["task_1": task]
         )
@@ -56,9 +98,9 @@ final class HUDSnapshotBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot.needsAttention.count, 2)
         XCTAssertEqual(snapshot.needsAttention[0].kind, .gate)
         XCTAssertEqual(snapshot.needsAttention[0].title, "PR #73 上线拍板")
+        XCTAssertTrue(snapshot.needsAttention[0].subtitle.contains("run_1"))
         XCTAssertEqual(snapshot.needsAttention[1].kind, .inbox)
         XCTAssertEqual(snapshot.needsAttention[1].title, "建议放行，无 P0")
-        XCTAssertEqual(snapshot.needsAttention[1].subtitle, "Stage 3: Codex 审查")
         XCTAssertEqual(snapshot.attentionCount, 2)
     }
 
@@ -68,45 +110,33 @@ final class HUDSnapshotBuilderTests: XCTestCase {
             name: "twitter-scout",
             displayName: "推特情报员",
             state: "waiting",
-            status: nil,
-            host: "local",
-            environment: nil,
+            server: "ubuntu-desktop",
             unreadCount: 1,
             pendingCount: 2,
             lastMessage: "要不要对齐定时汇报时间？",
-            summary: nil
+            chats: [OrcaBotChatInfo(id: "chat_home_1", chatId: nil, title: "主聊天", unreadCount: 1, isHome: true)]
         )
-        let workingBot = OrcaBotInfo(
-            id: "b2",
-            name: "chief",
-            displayName: "总管",
-            state: "running",
-            status: nil,
-            host: "local",
-            environment: nil,
-            unreadCount: 0,
-            pendingCount: 0,
-            lastMessage: nil,
-            summary: "正在协调多机任务"
+        let pausedBot = OrcaBotInfo(
+            id: "b3",
+            name: "nightly",
+            displayName: "夜间巡检",
+            paused: true
         )
         let runningAgent = OrcaAgentInfo(
             orcaSessionId: "s1",
             kind: "chat",
             agent: "claude",
             state: "running",
-            worktreeId: nil,
             workspace: "feat/hud",
             repo: "orca-hud",
             hostId: "vm-kvm-us",
-            title: "实现菜单栏浮窗",
-            lastAssistantMessage: nil
+            title: "实现菜单栏浮窗"
         )
         let doneAgent = OrcaAgentInfo(
             orcaSessionId: "s2",
             kind: "chat",
             agent: "codex",
             state: "done",
-            worktreeId: nil,
             workspace: "main",
             repo: "prompt-hub",
             hostId: "local",
@@ -117,7 +147,7 @@ final class HUDSnapshotBuilderTests: XCTestCase {
         let snapshot = HUDSnapshotBuilder.build(
             orcaReachable: true,
             hosts: [],
-            bots: [waitingBot, workingBot],
+            bots: [waitingBot, pausedBot],
             agentsByHost: [
                 ("vm-kvm-us", [runningAgent]),
                 ("Mac", [doneAgent])
@@ -128,15 +158,120 @@ final class HUDSnapshotBuilderTests: XCTestCase {
         )
 
         XCTAssertEqual(snapshot.needsAttention.count, 1)
-        XCTAssertEqual(snapshot.needsAttention[0].title, "推特情报员")
-        XCTAssertEqual(snapshot.needsAttention[0].badgeCount, 2)
+        XCTAssertEqual(snapshot.needsAttention[0].hostLabel, "ubuntu-desktop")
+        XCTAssertEqual(snapshot.needsAttention[0].botChatIdForOpen, "chat_home_1")
         XCTAssertEqual(snapshot.attentionCount, 2)
 
-        XCTAssertEqual(snapshot.working.count, 2)
-        XCTAssertEqual(snapshot.working.map(\.hostLabel), ["local", "vm-kvm-us"])
+        XCTAssertEqual(snapshot.working.count, 1)
+        XCTAssertEqual(snapshot.working[0].hostLabel, "vm-kvm-us")
 
-        XCTAssertEqual(snapshot.idle.count, 1)
-        XCTAssertEqual(snapshot.idle[0].statusLabel, "已完成")
+        XCTAssertEqual(snapshot.idle.count, 2)
+        XCTAssertEqual(snapshot.idle[0].statusLabel, "已暂停")
+        XCTAssertEqual(snapshot.idle[1].statusLabel, "已完成")
+    }
+
+    func testLargeStdoutAndStderrDoNotDeadlockRunner() async {
+        let runner = SystemOrcaRunner(executablePath: "/usr/bin/python3")
+        let script = """
+        import sys
+        sys.stdout.write('A' * 200000)
+        sys.stderr.write('B' * 200000)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        """
+        let result = await runner.run(arguments: ["-c", script], timeout: 4.0)
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.stdout.count, 200000)
+        XCTAssertEqual(result.stderr.count, 200000)
+    }
+
+    func testPartialFailureFlagsDegradedAndRetainsPreviousItems() async {
+        let runner = MockOrcaRunner { args in
+            if args == ["host", "list", "--json"] {
+                let json = #"{"ok":true,"result":{"hosts":[{"kind":"local","name":"this machine","id":"local","machineName":"Mac"}]}}"#
+                return CLIExecutionResult(exitCode: 0, stdout: Data(json.utf8), stderr: "")
+            }
+            return CLIExecutionResult(exitCode: 124, stdout: Data(), stderr: "timeout")
+        }
+
+        let prevItem = HUDItem(
+            id: "inbox:msg_cached",
+            kind: .inbox,
+            bucket: .needsAttention,
+            title: "缓存的待验收任务",
+            subtitle: "Run run_1",
+            hostLabel: "Orchestration",
+            badgeCount: 1,
+            statusLabel: "已完成 · 待验收"
+        )
+        let prevSnapshot = HUDSnapshot(
+            updatedAt: Date().addingTimeInterval(-10),
+            lastHealthyAt: Date().addingTimeInterval(-10),
+            orcaReachable: true,
+            errorMessage: nil,
+            hosts: [],
+            needsAttention: [prevItem],
+            working: [],
+            idle: []
+        )
+
+        let client = OrcaCLIClient(runner: runner)
+        let next = await client.fetchSnapshot(previous: prevSnapshot)
+
+        XCTAssertTrue(next.orcaReachable)
+        XCTAssertTrue(next.isDegraded)
+        XCTAssertNotNil(next.errorMessage)
+        XCTAssertEqual(next.needsAttention.map(\.id), ["inbox:msg_cached"])
+    }
+
+    func testSixthRunGateIsNotDroppedAndOpenBotChatPassesChatId() async {
+        let runner = MockOrcaRunner { args in
+            switch args {
+            case ["host", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"hosts":[{"kind":"local","name":"this machine","id":"local","machineName":"Mac"}]}}"#.utf8), stderr: "")
+            case ["bot", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"bots":[],"unreachable":[]}}"#.utf8), stderr: "")
+            case ["agent", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"agents":[],"truncated":true,"hostScope":{"hostIds":["local"],"omittedHostIds":["h2"]}}}"#.utf8), stderr: "")
+            case ["orchestration", "worker-list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"workers":[]}}"#.utf8), stderr: "")
+            case ["orchestration", "run-list", "--json"]:
+                let runs = (1...6).map { #"{"id":"run_\#($0)","objective":"Run \#($0)"}"# }.joined(separator: ",")
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"runs":[\#(runs)]}}"#.utf8), stderr: "")
+            case ["orchestration", "gate-list", "--run", "run_6", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"runId":"run_6","gates":[{"id":"gate_6","taskId":"task_6","status":"open","question":"第 6 个 Run 审批"}]}}"#.utf8), stderr: "")
+            case ["orchestration", "task-list", "--run", "run_6", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"runId":"run_6","tasks":[{"id":"task_6","status":"in_progress","title":"第六个任务"}]}}"#.utf8), stderr: "")
+            case ["bot", "chats", "--bot", "chief", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"chats":[{"id":"chat_99","isHome":true}]}}"#.utf8), stderr: "")
+            case ["bot", "chats", "open", "chat_99", "--bot", "chief"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(), stderr: "")
+            default:
+                if args.contains("gate-list") {
+                    return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"gates":[]}}"#.utf8), stderr: "")
+                }
+                if args.contains("task-list") {
+                    return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"tasks":[]}}"#.utf8), stderr: "")
+                }
+                if args.contains("inbox") {
+                    return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"messages":[]}}"#.utf8), stderr: "")
+                }
+                return CLIExecutionResult(exitCode: 0, stdout: Data(), stderr: "")
+            }
+        }
+
+        let client = OrcaCLIClient(runner: runner)
+        let snapshot = await client.fetchSnapshot()
+
+        XCTAssertEqual(snapshot.needsAttention.count, 1)
+        XCTAssertEqual(snapshot.needsAttention[0].kind, .gate)
+        XCTAssertEqual(snapshot.needsAttention[0].title, "第六个任务")
+        XCTAssertTrue(snapshot.needsAttention[0].subtitle.contains("run_6"))
+        XCTAssertTrue(snapshot.degradedSources.contains("agents:local(truncated)"))
+        XCTAssertTrue(snapshot.degradedSources.contains("agents:omitted(1)"))
+
+        await client.openBotChat(botName: "chief")
+        XCTAssertTrue(runner.calls.contains(["bot", "chats", "open", "chat_99", "--bot", "chief"]))
     }
 
     func testCleanSnippetStripsMarkdownAndTruncates() {

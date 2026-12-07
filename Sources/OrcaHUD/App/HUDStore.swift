@@ -7,7 +7,10 @@ final class HUDStore: ObservableObject {
     @Published private(set) var snapshot: HUDSnapshot = .empty
     @Published private(set) var isRefreshing: Bool = false
     @Published var isPopoverOpen: Bool = false {
-        didSet { restartPollingLoop() }
+        didSet {
+            guard oldValue != isPopoverOpen else { return }
+            restartPollingLoop()
+        }
     }
     @Published var notificationsEnabled: Bool {
         didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "notificationsEnabled") }
@@ -20,6 +23,8 @@ final class HUDStore: ObservableObject {
 
     private let client: OrcaCLIClient
     private var pollTask: Task<Void, Never>?
+    private var activeFetchTask: Task<Void, Never>?
+    private var fetchSequence: UInt64 = 0
     private var previousAttentionIds: Set<String> = []
     private var hasCompletedInitialFetch = false
 
@@ -37,10 +42,16 @@ final class HUDStore: ObservableObject {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        activeFetchTask?.cancel()
+        activeFetchTask = nil
+        isRefreshing = false
     }
 
     func refreshNow() {
-        Task { await performFetch() }
+        activeFetchTask?.cancel()
+        activeFetchTask = Task { [weak self] in
+            await self?.performFetch()
+        }
     }
 
     func openOrca() {
@@ -50,7 +61,7 @@ final class HUDStore: ObservableObject {
     func openItem(_ item: HUDItem) {
         Task {
             if let botName = item.botNameForOpen {
-                await client.openBotChat(botName: botName)
+                await client.openBotChat(botName: botName, chatId: item.botChatIdForOpen)
             } else {
                 await client.openOrca()
             }
@@ -70,14 +81,24 @@ final class HUDStore: ObservableObject {
     }
 
     private func performFetch() async {
-        guard !isRefreshing else { return }
+        fetchSequence &+= 1
+        let mySeq = fetchSequence
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            if mySeq == fetchSequence {
+                isRefreshing = false
+            }
+        }
 
-        let next = await client.fetchSnapshot()
+        let prev = hasCompletedInitialFetch ? snapshot : nil
+        let next = await client.fetchSnapshot(previous: prev)
+
+        // Drop stale or cancelled fetch results so older responses never overwrite newer state.
+        guard !Task.isCancelled, mySeq == fetchSequence else { return }
+
         let currentAttentionIds = Set(next.needsAttention.map(\.id))
 
-        if hasCompletedInitialFetch && notificationsEnabled {
+        if hasCompletedInitialFetch && notificationsEnabled && next.orcaReachable {
             let newlyAdded = next.needsAttention.filter { !previousAttentionIds.contains($0.id) }
             if let first = newlyAdded.first {
                 postNotification(
@@ -87,7 +108,14 @@ final class HUDStore: ObservableObject {
             }
         }
 
-        previousAttentionIds = currentAttentionIds
+        // Only replace notification baseline on healthy fetches; on degraded/offline fetches keep prior IDs
+        // so recovered items don't trigger duplicate notifications.
+        if next.orcaReachable && !next.isDegraded {
+            previousAttentionIds = currentAttentionIds
+        } else {
+            previousAttentionIds.formUnion(currentAttentionIds)
+        }
+
         hasCompletedInitialFetch = true
         snapshot = next
         onSnapshotUpdated?(next)

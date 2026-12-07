@@ -3,13 +3,16 @@ import OrcaHUDCore
 import SwiftUI
 
 @main
+@MainActor
 struct OrcaHUDMain {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory) // Menu-bar only, no Dock icon
-        app.run()
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 }
 
@@ -55,7 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func setupHotKey() {
         hotKeyManager = HotKeyManager { [weak self] in
-            self?.togglePopover(nil)
+            Task { @MainActor in
+                self?.togglePopover(nil)
+            }
         }
         hotKeyManager?.registerOptionSpace()
     }
@@ -84,7 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if !snapshot.orcaReachable {
             button.title = " !"
         } else if att > 0 {
-            button.title = " \(att)"
+            button.title = snapshot.isDegraded ? " \(att)!" : " \(att)"
+        } else if snapshot.isDegraded {
+            button.title = " !"
         } else if working > 0 {
             button.title = " ·\(working)"
         } else {

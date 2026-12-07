@@ -1,14 +1,22 @@
 import Carbon
 import Foundation
 
-/// Registers a global Option+Space hotkey via Carbon (no Accessibility permission required).
-final class HotKeyManager {
-    private var hotKeyRef: EventHotKeyRef?
-    private var eventHandlerRef: EventHandlerRef?
-    private let onTrigger: () -> Void
-
-    init(onTrigger: @escaping () -> Void) {
+private final class HotKeyTrampoline: @unchecked Sendable {
+    let onTrigger: @Sendable () -> Void
+    init(_ onTrigger: @escaping @Sendable () -> Void) {
         self.onTrigger = onTrigger
+    }
+}
+
+/// Registers a global Option+Space hotkey via Carbon (no Accessibility permission required).
+@MainActor
+final class HotKeyManager {
+    nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
+    nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
+    private let trampoline: HotKeyTrampoline
+
+    init(onTrigger: @escaping @Sendable () -> Void) {
+        self.trampoline = HotKeyTrampoline(onTrigger)
     }
 
     func registerOptionSpace() {
@@ -19,14 +27,15 @@ final class HotKeyManager {
             eventKind: UInt32(kEventHotKeyPressed)
         )
 
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let selfPtr = Unmanaged.passUnretained(trampoline).toOpaque()
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
             { _, _, userData -> OSStatus in
                 guard let userData else { return noErr }
-                let manager = Unmanaged<HotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+                let box = Unmanaged<HotKeyTrampoline>.fromOpaque(userData).takeUnretainedValue()
+                let callback = box.onTrigger
                 DispatchQueue.main.async {
-                    manager.onTrigger()
+                    callback()
                 }
                 return noErr
             },
@@ -61,6 +70,11 @@ final class HotKeyManager {
     }
 
     deinit {
-        unregister()
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+        }
+        if let eventHandlerRef {
+            RemoveEventHandler(eventHandlerRef)
+        }
     }
 }
