@@ -222,13 +222,8 @@ public final class OrcaCLIClient: Sendable {
         let localAgentsOk = localAgentsPayload?.ok == true && localAgentsPayload?.result != nil
         if !localAgentsOk {
             degradedSources.append("agents:local")
-        } else {
-            if localAgentsPayload?.result?.truncated == true {
-                degradedSources.append("agents:local(truncated)")
-            }
-            if let omitted = localAgentsPayload?.result?.hostScope?.omittedHostIds, !omitted.isEmpty {
-                degradedSources.append("agents:omitted(\(omitted.count))")
-            }
+        } else if localAgentsPayload?.result?.truncated == true {
+            degradedSources.append("agents:local(truncated)")
         }
 
         let workersPayload = await workerEnvelope

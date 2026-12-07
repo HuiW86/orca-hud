@@ -4,9 +4,15 @@ import SwiftUI
 
 struct HUDPopoverView: View {
     @ObservedObject var store: HUDStore
+    let height: CGFloat
     @State private var showIdleSection = false
     @State private var showSettings = false
     @State private var expandedIds: Set<String> = []
+
+    init(store: HUDStore, height: CGFloat = 680) {
+        self.store = store
+        self.height = height
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +29,7 @@ struct HUDPopoverView: View {
             Divider().opacity(0.4)
             footerView
         }
-        .frame(width: 380, height: 540)
+        .frame(width: 420, height: height)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 

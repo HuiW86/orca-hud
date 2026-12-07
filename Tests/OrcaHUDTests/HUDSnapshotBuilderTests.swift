@@ -268,7 +268,7 @@ final class HUDSnapshotBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot.needsAttention[0].title, "第六个任务")
         XCTAssertTrue(snapshot.needsAttention[0].subtitle.contains("run_6"))
         XCTAssertTrue(snapshot.degradedSources.contains("agents:local(truncated)"))
-        XCTAssertTrue(snapshot.degradedSources.contains("agents:omitted(1)"))
+        XCTAssertFalse(snapshot.degradedSources.contains("agents:omitted(1)"))
 
         await client.openBotChat(botName: "chief")
         XCTAssertTrue(runner.calls.contains(["bot", "chats", "open", "chat_99", "--bot", "chief"]))

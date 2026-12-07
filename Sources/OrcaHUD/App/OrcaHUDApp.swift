@@ -49,11 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func setupPopover() {
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
+        let idealHeight = min(680, max(540, screenHeight - 120))
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 380, height: 540)
+        popover.contentSize = NSSize(width: 420, height: idealHeight)
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: HUDPopoverView(store: store))
+        popover.contentViewController = NSHostingController(rootView: HUDPopoverView(store: store, height: idealHeight))
     }
 
     private func setupHotKey() {
