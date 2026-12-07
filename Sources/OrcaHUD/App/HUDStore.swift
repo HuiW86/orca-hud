@@ -74,7 +74,7 @@ final class HUDStore: ObservableObject {
             guard let self else { return }
             while !Task.isCancelled {
                 await self.performFetch()
-                let intervalNs: UInt64 = self.isPopoverOpen ? 2_500_000_000 : 6_000_000_000
+                let intervalNs: UInt64 = self.isPopoverOpen ? 4_000_000_000 : 8_000_000_000
                 try? await Task.sleep(nanoseconds: intervalNs)
             }
         }

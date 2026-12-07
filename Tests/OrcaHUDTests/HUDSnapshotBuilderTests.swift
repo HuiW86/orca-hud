@@ -274,6 +274,60 @@ final class HUDSnapshotBuilderTests: XCTestCase {
         XCTAssertTrue(runner.calls.contains(["bot", "chats", "open", "chat_99", "--bot", "chief"]))
     }
 
+    func testTransientRemoteTimeoutDoesNotFlickerOrDropTasks() async {
+        final class ToggleBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var failRemote = false
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return failRemote }
+            func set(_ v: Bool) { lock.lock(); failRemote = v; lock.unlock() }
+        }
+        let toggle = ToggleBox()
+
+        let runner = MockOrcaRunner { args in
+            switch args {
+            case ["host", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"hosts":[{"kind":"local","name":"this machine","id":"local","machineName":"Mac"},{"kind":"environment","name":"vm-kvm-us-2","id":"env2"}]}}"#.utf8), stderr: "")
+            case ["bot", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"bots":[],"unreachable":[{"name":"vm-kvm-us-2"}]}}"#.utf8), stderr: "")
+            case ["agent", "list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"agents":[]}}"#.utf8), stderr: "")
+            case ["orchestration", "worker-list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"workers":[]}}"#.utf8), stderr: "")
+            case ["orchestration", "run-list", "--json"]:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"runs":[]}}"#.utf8), stderr: "")
+            case ["--environment", "vm-kvm-us-2", "agent", "list", "--json"]:
+                if toggle.get() {
+                    return CLIExecutionResult(exitCode: 124, stdout: Data(), stderr: "timeout")
+                }
+                return CLIExecutionResult(exitCode: 0, stdout: Data(#"{"ok":true,"result":{"agents":[{"orcaSessionId":"r1","agent":"claude","state":"running","repo":"dnote","workspace":"main","title":"转写任务"}]}}"#.utf8), stderr: "")
+            default:
+                return CLIExecutionResult(exitCode: 0, stdout: Data(), stderr: "")
+            }
+        }
+
+        let client = OrcaCLIClient(runner: runner, offlineThreshold: 3)
+
+        // Poll 1: healthy (even though bot list reported vm-kvm-us-2 unreachable, direct query succeeds!)
+        let s1 = await client.fetchSnapshot()
+        XCTAssertEqual(s1.working.count, 1)
+        XCTAssertTrue(s1.hosts.first(where: { $0.name == "vm-kvm-us-2" })?.isReachable == true)
+
+        // Poll 2 & 3: transient timeouts -> retained without flicker
+        toggle.set(true)
+        let s2 = await client.fetchSnapshot(previous: s1)
+        XCTAssertEqual(s2.working.count, 1)
+        XCTAssertTrue(s2.hosts.first(where: { $0.name == "vm-kvm-us-2" })?.isReachable == true)
+
+        let s3 = await client.fetchSnapshot(previous: s2)
+        XCTAssertEqual(s3.working.count, 1)
+        XCTAssertTrue(s3.hosts.first(where: { $0.name == "vm-kvm-us-2" })?.isReachable == true)
+
+        // Poll 4: 3rd consecutive failure -> transitions cleanly to offline
+        let s4 = await client.fetchSnapshot(previous: s3)
+        XCTAssertEqual(s4.working.count, 0)
+        XCTAssertTrue(s4.hosts.first(where: { $0.name == "vm-kvm-us-2" })?.isReachable == false)
+    }
+
     func testCleanSnippetStripsMarkdownAndTruncates() {
         let raw = "  **重要**：\n第一行\n第二行  "
         XCTAssertEqual(HUDSnapshotBuilder.cleanSnippet(raw, maxLength: 50), "重要： 第一行 第二行")

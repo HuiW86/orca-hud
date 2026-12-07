@@ -59,6 +59,26 @@ private final class DataBox: @unchecked Sendable {
     }
 }
 
+/// Thread-safe consecutive failure tracker per remote host to prevent UI flicker on transient network jitter.
+private final class RemoteFailureTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    func recordSuccess(host: String) {
+        lock.lock()
+        counts[host] = 0
+        lock.unlock()
+    }
+
+    func recordFailure(host: String) -> Int {
+        lock.lock()
+        let next = (counts[host] ?? 0) + 1
+        counts[host] = next
+        lock.unlock()
+        return next
+    }
+}
+
 public final class SystemOrcaRunner: OrcaCommandRunner, Sendable {
     public let executablePath: String
 
@@ -75,7 +95,7 @@ public final class SystemOrcaRunner: OrcaCommandRunner, Sendable {
         }
     }
 
-    public func run(arguments: [String], timeout: TimeInterval = 6.0) async -> CLIExecutionResult {
+    public func run(arguments: [String], timeout: TimeInterval = 8.0) async -> CLIExecutionResult {
         let box = ProcessBox()
         let execPath = self.executablePath
 
@@ -140,7 +160,6 @@ public final class SystemOrcaRunner: OrcaCommandRunner, Sendable {
                     if timedOut {
                         let pid = process.processIdentifier
                         process.terminate()
-                        // Bounded wait for graceful exit, then SIGKILL to prevent zombie/leak.
                         if exitSem.wait(timeout: .now() + 0.5) == .timedOut && process.isRunning {
                             kill(pid, SIGKILL)
                             _ = exitSem.wait(timeout: .now() + 0.5)
@@ -171,9 +190,12 @@ public final class SystemOrcaRunner: OrcaCommandRunner, Sendable {
 
 public final class OrcaCLIClient: Sendable {
     private let runner: OrcaCommandRunner
+    private let remoteFailures = RemoteFailureTracker()
+    private let offlineThreshold: Int
 
-    public init(runner: OrcaCommandRunner = SystemOrcaRunner()) {
+    public init(runner: OrcaCommandRunner = SystemOrcaRunner(), offlineThreshold: Int = 3) {
         self.runner = runner
+        self.offlineThreshold = max(1, offlineThreshold)
     }
 
     public func fetchSnapshot(
@@ -181,7 +203,7 @@ public final class OrcaCLIClient: Sendable {
         previous: HUDSnapshot? = nil
     ) async -> HUDSnapshot {
         let now = Date()
-        let hostResult = await decode(["host", "list", "--json"], as: OrcaEnvelope<OrcaHostListResult>.self, timeout: 5)
+        let hostResult = await decode(["host", "list", "--json"], as: OrcaEnvelope<OrcaHostListResult>.self, timeout: 6)
         guard let hostList = hostResult?.result?.hosts, hostResult?.ok == true else {
             return HUDSnapshot(
                 updatedAt: now,
@@ -208,15 +230,14 @@ public final class OrcaCLIClient: Sendable {
             return true
         }
 
-        async let botEnvelope = decode(["bot", "list", "--json"], as: OrcaEnvelope<OrcaBotListResult>.self, timeout: 6)
-        async let localAgentsEnvelope = decode(["agent", "list", "--json"], as: OrcaEnvelope<OrcaAgentListResult>.self, timeout: 6)
-        async let workerEnvelope = decode(["orchestration", "worker-list", "--json"], as: OrcaEnvelope<OrcaWorkerListResult>.self, timeout: 6)
-        async let runEnvelope = decode(["orchestration", "run-list", "--json"], as: OrcaEnvelope<OrcaRunListResult>.self, timeout: 6)
+        async let botEnvelope = decode(["bot", "list", "--json"], as: OrcaEnvelope<OrcaBotListResult>.self, timeout: 8)
+        async let localAgentsEnvelope = decode(["agent", "list", "--json"], as: OrcaEnvelope<OrcaAgentListResult>.self, timeout: 8)
+        async let workerEnvelope = decode(["orchestration", "worker-list", "--json"], as: OrcaEnvelope<OrcaWorkerListResult>.self, timeout: 8)
+        async let runEnvelope = decode(["orchestration", "run-list", "--json"], as: OrcaEnvelope<OrcaRunListResult>.self, timeout: 8)
 
         let botsPayload = await botEnvelope
         let botsOk = botsPayload?.ok == true && botsPayload?.result != nil
         if !botsOk { degradedSources.append("bots") }
-        let unreachableNames = Set((botsPayload?.result?.unreachable ?? []).map(\.name))
 
         let localAgentsPayload = await localAgentsEnvelope
         let localAgentsOk = localAgentsPayload?.ok == true && localAgentsPayload?.result != nil
@@ -234,19 +255,16 @@ public final class OrcaCLIClient: Sendable {
         let runsOk = runsPayload?.ok == true && runsPayload?.result != nil
         if !runsOk { degradedSources.append("runs") }
 
-        // Query reachable remote environments concurrently
+        // Always query all target environments directly with generous 10s timeout (don't skip based on bot list hiccups).
         let remoteAgentsResults: [(hostName: String, reachable: Bool, truncated: Bool, agents: [OrcaAgentInfo])] = await withTaskGroup(
             of: (String, Bool, Bool, [OrcaAgentInfo]).self
         ) { group in
             for env in targetEnvironments {
-                if unreachableNames.contains(env.name) {
-                    continue
-                }
                 group.addTask {
                     let res = await self.decode(
                         ["--environment", env.name, "agent", "list", "--json"],
                         as: OrcaEnvelope<OrcaAgentListResult>.self,
-                        timeout: 5
+                        timeout: 10
                     )
                     if let payload = res?.result, res?.ok == true {
                         return (env.name, true, payload.truncated == true, payload.agents)
@@ -263,7 +281,7 @@ public final class OrcaCLIClient: Sendable {
             return collected
         }
 
-        // Fetch open gates, tasks, and run-scoped inbox for ALL active non-legacy runs (no .prefix(5) cap)
+        // Fetch open gates, tasks, and run-scoped inbox for ALL active non-legacy runs
         let activeRuns = (runsPayload?.result?.runs ?? []).filter { $0.legacy != true }
         let runDetails: ([(String?, OrcaGateInfo)], [String: OrcaTaskInfo], [OrcaInboxMessage], [String]) = await withTaskGroup(
             of: (String, [(String?, OrcaGateInfo)], [OrcaTaskInfo], [OrcaInboxMessage], [String]).self
@@ -273,17 +291,17 @@ public final class OrcaCLIClient: Sendable {
                     async let gatesRes = self.decode(
                         ["orchestration", "gate-list", "--run", run.id, "--json"],
                         as: OrcaEnvelope<OrcaGateListResult>.self,
-                        timeout: 5
+                        timeout: 6
                     )
                     async let tasksRes = self.decode(
                         ["orchestration", "task-list", "--run", run.id, "--json"],
                         as: OrcaEnvelope<OrcaTaskListResult>.self,
-                        timeout: 5
+                        timeout: 6
                     )
                     async let inboxRes = self.decode(
                         ["orchestration", "inbox", "--run", run.id, "--json"],
                         as: OrcaEnvelope<OrcaInboxResult>.self,
-                        timeout: 5
+                        timeout: 6
                     )
 
                     var failures: [String] = []
@@ -340,30 +358,40 @@ public final class OrcaCLIClient: Sendable {
             agentsByHost.append((hostName: localHostName, agents: localAgents))
         }
 
+        // Debounce transient remote environment failures: keep last known host & tasks for up to (offlineThreshold - 1) consecutive failures.
+        let prevHostsByName = Dictionary(uniqueKeysWithValues: (previous?.hosts ?? []).map { ($0.name, $0) })
+        var retainedRemoteHosts = Set<String>()
+
         let remoteLookup = Dictionary(
             uniqueKeysWithValues: remoteAgentsResults.map { ($0.hostName, ($0.reachable, $0.truncated, $0.agents)) }
         )
         for env in targetEnvironments {
-            if let (reachable, truncated, agents) = remoteLookup[env.name] {
+            if let (reachable, truncated, agents) = remoteLookup[env.name], reachable {
+                remoteFailures.recordSuccess(host: env.name)
                 if truncated { degradedSources.append("agents:\(env.name)(truncated)") }
                 hostStatuses.append(HUDHostStatus(
                     id: env.id,
                     name: env.name,
                     isLocal: false,
-                    isReachable: reachable,
+                    isReachable: true,
                     activeCount: agents.filter { isActiveState($0.normalizedState) }.count
                 ))
-                if reachable {
-                    agentsByHost.append((hostName: env.name, agents: agents))
-                }
+                agentsByHost.append((hostName: env.name, agents: agents))
             } else {
-                hostStatuses.append(HUDHostStatus(
-                    id: env.id,
-                    name: env.name,
-                    isLocal: false,
-                    isReachable: false,
-                    activeCount: 0
-                ))
+                let failCount = remoteFailures.recordFailure(host: env.name)
+                if let prevHost = prevHostsByName[env.name], prevHost.isReachable, failCount < offlineThreshold {
+                    // Transient hiccup: retain previous online host badge and cached items without flickering.
+                    retainedRemoteHosts.insert(env.name)
+                    hostStatuses.append(prevHost)
+                } else {
+                    hostStatuses.append(HUDHostStatus(
+                        id: env.id,
+                        name: env.name,
+                        isLocal: false,
+                        isReachable: false,
+                        activeCount: 0
+                    ))
+                }
             }
         }
 
@@ -384,13 +412,14 @@ public final class OrcaCLIClient: Sendable {
             tasksById: runDetails.1
         )
 
-        // Prevent monitoring blindness: if core sources failed, retain previous items for failed kinds.
-        if !degradedSources.isEmpty, let prev = previous {
+        if (!degradedSources.isEmpty || !retainedRemoteHosts.isEmpty), let prev = previous {
             return mergePreservingFailedKinds(
                 fresh: built,
                 previous: prev,
                 botsFailed: !botsOk,
                 localAgentsFailed: !localAgentsOk,
+                localHostName: localHostName,
+                retainedRemoteHosts: retainedRemoteHosts,
                 workersFailed: !workersOk,
                 runsOrInboxFailed: !runsOk || !runDetails.3.isEmpty
             )
@@ -428,15 +457,24 @@ public final class OrcaCLIClient: Sendable {
         previous: HUDSnapshot,
         botsFailed: Bool,
         localAgentsFailed: Bool,
+        localHostName: String,
+        retainedRemoteHosts: Set<String>,
         workersFailed: Bool,
         runsOrInboxFailed: Bool
     ) -> HUDSnapshot {
         func shouldKeep(_ item: HUDItem) -> Bool {
             switch item.kind {
-            case .bot: return botsFailed
-            case .agent: return localAgentsFailed && item.hostLabel != "Orchestration"
-            case .worker: return workersFailed
-            case .gate, .inbox: return runsOrInboxFailed
+            case .bot:
+                return botsFailed
+            case .agent:
+                if localAgentsFailed && item.hostLabel == localHostName {
+                    return true
+                }
+                return retainedRemoteHosts.contains(item.hostLabel)
+            case .worker:
+                return workersFailed
+            case .gate, .inbox:
+                return runsOrInboxFailed
             }
         }
 
@@ -451,7 +489,7 @@ public final class OrcaCLIClient: Sendable {
 
         return HUDSnapshot(
             updatedAt: fresh.updatedAt,
-            lastHealthyAt: previous.lastHealthyAt,
+            lastHealthyAt: fresh.lastHealthyAt ?? previous.lastHealthyAt,
             orcaReachable: fresh.orcaReachable,
             errorMessage: fresh.errorMessage,
             degradedSources: fresh.degradedSources,
