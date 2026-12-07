@@ -347,6 +347,9 @@ public struct HUDItem: Identifiable, Sendable, Equatable {
     public let statusLabel: String
     public let botNameForOpen: String?
     public let botChatIdForOpen: String?
+    public let agentName: String?
+    public let repoName: String?
+    public let workspaceName: String?
     public let subtasks: [HUDSubtask]
 
     public init(
@@ -361,6 +364,9 @@ public struct HUDItem: Identifiable, Sendable, Equatable {
         statusLabel: String,
         botNameForOpen: String? = nil,
         botChatIdForOpen: String? = nil,
+        agentName: String? = nil,
+        repoName: String? = nil,
+        workspaceName: String? = nil,
         subtasks: [HUDSubtask] = []
     ) {
         self.id = id
@@ -374,6 +380,9 @@ public struct HUDItem: Identifiable, Sendable, Equatable {
         self.statusLabel = statusLabel
         self.botNameForOpen = botNameForOpen
         self.botChatIdForOpen = botChatIdForOpen
+        self.agentName = agentName
+        self.repoName = repoName
+        self.workspaceName = workspaceName
         self.subtasks = subtasks
     }
 }
@@ -606,7 +615,10 @@ public enum HUDSnapshotBuilder {
                         alertMessage: cleanSnippet(agent.lastAssistantMessage ?? "等待确认或出现错误"),
                         hostLabel: hostName,
                         badgeCount: 1,
-                        statusLabel: state == "error" || state == "failed" ? "异常" : "等你确认"
+                        statusLabel: state == "error" || state == "failed" ? "异常" : "等你确认",
+                        agentName: agent.agent,
+                        repoName: agent.repo,
+                        workspaceName: agent.workspace
                     ))
                 } else if state == "running" || state == "working" || state == "streaming" || state == "in_progress" {
                     working.append(HUDItem(
@@ -616,7 +628,10 @@ public enum HUDSnapshotBuilder {
                         title: title,
                         subtitle: subtitle,
                         hostLabel: hostName,
-                        statusLabel: "运行中"
+                        statusLabel: "运行中",
+                        agentName: agent.agent,
+                        repoName: agent.repo,
+                        workspaceName: agent.workspace
                     ))
                 } else {
                     idle.append(HUDItem(
@@ -626,7 +641,10 @@ public enum HUDSnapshotBuilder {
                         title: title,
                         subtitle: subtitle,
                         hostLabel: hostName,
-                        statusLabel: state == "done" ? "已完成" : "空闲"
+                        statusLabel: state == "done" ? "已完成" : "空闲",
+                        agentName: agent.agent,
+                        repoName: agent.repo,
+                        workspaceName: agent.workspace
                     ))
                 }
             }

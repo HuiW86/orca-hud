@@ -417,10 +417,14 @@ private struct HUDCardView: View {
                         statusPill
                     }
 
-                    Text(item.subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if item.agentName != nil || item.repoName != nil || item.workspaceName != nil {
+                        agentMetadataRow
+                    } else {
+                        Text(item.subtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
 
                     if let alert = item.alertMessage, !alert.isEmpty {
                         Text(alert)
@@ -476,20 +480,73 @@ private struct HUDCardView: View {
         }
     }
 
+    private var agentBrandStyle: (symbol: String, color: Color) {
+        let lower = (item.agentName ?? "").lowercased()
+        if lower.contains("claude") {
+            return ("sparkles", Color(red: 0.85, green: 0.47, blue: 0.34)) // Anthropic terracotta
+        } else if lower.contains("codex") || lower.contains("openai") {
+            return ("chevron.left.forwardslash.chevron.right", Color(red: 0.06, green: 0.64, blue: 0.50)) // OpenAI emerald
+        } else if lower.contains("antigravity") || lower.contains("gemini") || lower == "agy" {
+            return ("sparkle", Color(red: 0.36, green: 0.42, blue: 0.98)) // Indigo
+        }
+        return ("terminal.fill", .blue)
+    }
+
+    private var agentMetadataRow: some View {
+        HStack(spacing: 6) {
+            if let agent = item.agentName, !agent.isEmpty {
+                let style = agentBrandStyle
+                Text(agent)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(style.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(style.color.opacity(0.13), in: Capsule())
+                    .fixedSize()
+            }
+
+            if let repo = item.repoName, !repo.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(repo)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.82))
+                        .lineLimit(1)
+                }
+                .layoutPriority(1)
+            }
+
+            if let ws = item.workspaceName, !ws.isEmpty {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.8))
+                    Text(ws)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.top, 1)
+    }
+
     private var iconBadge: some View {
         let (symbol, color): (String, Color) = {
             switch item.kind {
             case .gate: return ("hand.raised.fill", .red)
             case .inbox: return ("tray.full.fill", .orange)
             case .bot: return ("sparkles.rectangle.stack.fill", Color(red: 0.13, green: 0.52, blue: 0.45))
-            case .agent: return ("terminal.fill", .blue)
+            case .agent: return agentBrandStyle
             case .worker: return ("cpu.fill", .purple)
             }
         }()
 
         return ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(color.opacity(0.12))
+                .fill(color.opacity(0.13))
                 .frame(width: 32, height: 32)
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
