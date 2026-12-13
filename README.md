@@ -35,6 +35,14 @@ open dist/OrcaHUD.app
 
 To install permanently, drag `dist/OrcaHUD.app` into `/Applications` and add it to **System Settings → General → Login Items**.
 
+## Author / 作者
+
+**Eric Wang** — [GitHub](https://github.com/HuiW86)
+
+Creator of [SkillNav](https://skillnav.dev), which helps Chinese developers discover, evaluate, and use AI Agent tools. More projects by the author: [skillnav.dev/works](https://skillnav.dev/works).
+
+[SkillNav](https://skillnav.dev) 帮助中文开发者发现、评估和使用 AI Agent 工具。作者的其他作品见 [skillnav.dev/works](https://skillnav.dev/works)。
+
 ## License
 
 MIT
